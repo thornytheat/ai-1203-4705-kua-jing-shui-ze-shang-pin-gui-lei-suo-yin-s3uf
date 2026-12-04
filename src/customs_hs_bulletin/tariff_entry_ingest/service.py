@@ -218,6 +218,9 @@ class TariffEntryIngestService:
                 if interval_mode not in {"half_open", "closed"}:
                     raise ValueError(f"UNSUPPORTED_INTERVAL_MODE:{interval_mode}")
                 priority = int(row.get("priority", 10))
+                review_state = str(row.get("review_state") or "standard").strip()
+                if review_state not in {"standard", "pending_review"}:
+                    raise ValueError(f"UNSUPPORTED_REVIEW_STATE:{review_state}")
             except Exception as exc:
                 rejected.append(
                     RejectedRow(
@@ -246,6 +249,7 @@ class TariffEntryIngestService:
                 interval_mode=interval_mode,
                 priority=priority,
                 token_spans=spans,
+                review_state=review_state,
             )
 
             existing = by_ruling_id.get(ruling_id)

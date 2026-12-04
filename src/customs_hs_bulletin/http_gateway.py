@@ -27,6 +27,8 @@ ROUTE_TABLE: tuple[RouteSpec, ...] = (
     RouteSpec("GET", "/routes", "列出所有已注册 HTTP JSON 路由", "handle_routes"),
     RouteSpec("GET", "/api/v1/status", "读取当前生效世代、撤单版本与批次状态", "handle_status"),
     RouteSpec("POST", "/api/v1/ingest", "接入税则子目增量包并执行前导零与冲突校验", "handle_ingest"),
+    RouteSpec("POST", "/api/v1/rulings/correction", "受理争议裁定补正并裁定分段激活税率", "handle_correction"),
+    RouteSpec("GET", "/api/v1/rulings/activation-plan", "查询裁定可先启用新税率的时段与挂起时段", "handle_activation_plan"),
     RouteSpec("POST", "/api/v1/shadow/publish", "按生效日期构建并发布正式或影子索引世代", "handle_publish"),
     RouteSpec("POST", "/api/v1/shadow/compare", "双版本影子归类比对与税率跳变裁决", "handle_compare"),
     RouteSpec("POST", "/api/v1/rulings/revoke", "作废裁定撤单并执行世代单调递增回滚", "handle_revoke"),
@@ -103,6 +105,25 @@ class BulletinRequestDispatcher:
             supersede_previous=supersede,
         )
         return int(HTTPStatus.OK), result
+
+    def handle_correction(self, body: dict[str, Any], params: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        if not isinstance(body.get("evidence_segments"), list):
+            raise ValueError("evidence_segments must be a list")
+        verdict = self.pipeline.accept_ruling_correction(body)
+        return int(HTTPStatus.OK), verdict
+
+    def handle_activation_plan(
+        self,
+        body: dict[str, Any],
+        params: dict[str, list[str]],
+    ) -> tuple[int, dict[str, Any]]:
+        ruling_id = params.get("ruling_id", [body.get("ruling_id", "")])[0]
+        if not ruling_id:
+            raise ValueError("ruling_id is required")
+        max_round_raw = params.get("max_round", [body.get("max_round")])[0]
+        max_round = int(max_round_raw) if max_round_raw not in (None, "") else None
+        plan = self.pipeline.correction_activation_plan(str(ruling_id), max_round=max_round)
+        return int(HTTPStatus.OK), plan
 
     def handle_publish(self, body: dict[str, Any], params: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
         as_of_date = body.get("as_of_date")

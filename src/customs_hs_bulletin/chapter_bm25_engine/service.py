@@ -280,6 +280,8 @@ class ChapterBm25Engine:
                 fusion_method=fusion_method,
                 candidates=(),
                 query_token_spans=query_spans_dict,
+                acceptance_round=snapshot.meta.acceptance_round,
+                excluded_pending_ids=snapshot.excluded_pending_ids,
             )
 
         k1 = float(config.get("k1", 1.35))
@@ -320,6 +322,8 @@ class ChapterBm25Engine:
                 fusion_method=fusion_method,
                 candidates=(),
                 query_token_spans=query_spans_dict,
+                acceptance_round=snapshot.meta.acceptance_round,
+                excluded_pending_ids=snapshot.excluded_pending_ids,
             )
 
         fused_map = calibrate_and_fuse_scores(
@@ -352,6 +356,8 @@ class ChapterBm25Engine:
                 ips_weight=fused_map[rid][2],
                 fused_score=fused_map[rid][3],
                 matched_terms=matched_map[rid],
+                rate_basis=dict(doc_by_id[rid].rate_basis),
+                acceptance_round=doc_by_id[rid].acceptance_round,
             )
             for rid in ordered_ids
         )
@@ -365,6 +371,8 @@ class ChapterBm25Engine:
             fusion_method=fusion_method,
             candidates=candidates,
             query_token_spans=query_spans_dict,
+            acceptance_round=snapshot.meta.acceptance_round,
+            excluded_pending_ids=snapshot.excluded_pending_ids,
         )
 
     def classify(

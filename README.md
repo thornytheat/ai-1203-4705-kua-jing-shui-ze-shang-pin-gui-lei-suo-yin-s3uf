@@ -34,8 +34,10 @@ PYTHONPATH=src python3 -m customs_hs_bulletin serve --host 0.0.0.0 --port 18324
 - `GET /healthz`：健康检查与 SQLite WAL 日志模式确认
 - `GET /routes`：查看全部已注册路由
 - `GET /api/v1/status`：查询正式/影子世代、撤单版本与批次记录
-- `POST /api/v1/ingest`：接入税则修订增量包并输出重复键冲突与生效窗重叠告警
-- `POST /api/v1/shadow/publish`：按指定生效日期构建正式版或影子版索引世代
+- `POST /api/v1/ingest`：接入税则修订增量包并输出重复键冲突与生效窗重叠告警（行内 `review_state=pending_review` 标记待核争议裁定）
+- `POST /api/v1/rulings/correction`：受理争议裁定补正，幂等回放并裁定可先启用新税率的激活时段与挂起时段
+- `GET /api/v1/rulings/activation-plan?ruling_id=...`：查询某裁定分段税率激活计划与每段归类依据
+- `POST /api/v1/shadow/publish`：按指定生效日期构建正式版或影子版索引世代（绑定补正受理轮次，候选与税率同轮）
 - `POST /api/v1/shadow/compare`：双版本影子归类比对与税率跳变裁决
 - `POST /api/v1/rulings/revoke`：执行作废裁定撤单回滚
 - `POST /api/v1/classify`：执行章目 BM25 与品名语义校准融合归类并写审计回执

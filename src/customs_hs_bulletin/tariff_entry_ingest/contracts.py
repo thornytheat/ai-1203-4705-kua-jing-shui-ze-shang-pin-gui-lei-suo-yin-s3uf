@@ -42,6 +42,7 @@ class TariffEntryRecord:
     interval_mode: str
     priority: int
     token_spans: tuple[TokenSpan, ...] = field(default_factory=tuple)
+    review_state: str = "standard"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -57,6 +58,7 @@ class TariffEntryRecord:
             "interval_mode": self.interval_mode,
             "priority": self.priority,
             "token_spans": [span.to_dict() for span in self.token_spans],
+            "review_state": self.review_state,
         }
 
 

@@ -62,6 +62,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_correction(args: argparse.Namespace) -> int:
+    pipeline = _make_pipeline(args)
+    payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    verdict = pipeline.accept_ruling_correction(payload)
+    _emit_json(verdict)
+    return 0
+
+
+def cmd_activation_plan(args: argparse.Namespace) -> int:
+    pipeline = _make_pipeline(args)
+    plan = pipeline.correction_activation_plan(args.ruling_id, max_round=args.max_round)
+    _emit_json(plan)
+    return 0
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     pipeline = _make_pipeline(args)
     res = pipeline.publish_index(as_of_date=args.as_of, role=args.role, note=args.note)
@@ -173,6 +188,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--file", required=True, help="JSONL 文件路径")
     p_ingest.add_argument("--supersede", action="store_true", help="是否取代同税号旧活跃裁定")
     p_ingest.set_defaults(func=cmd_ingest)
+
+    p_corr = subparsers.add_parser("correction", help="受理争议裁定补正并裁定分段激活税率")
+    p_corr.add_argument("--file", required=True, help="补正请求 JSON 文件路径")
+    p_corr.set_defaults(func=cmd_correction)
+
+    p_plan = subparsers.add_parser("activation-plan", help="查询裁定可先启用新税率的时段与挂起时段")
+    p_plan.add_argument("--ruling-id", required=True, help="待查询的裁定编号")
+    p_plan.add_argument("--max-round", type=int, default=None, help="限定受理轮次上限")
+    p_plan.set_defaults(func=cmd_activation_plan)
 
     p_pub = subparsers.add_parser("publish", help="按生效日期发布正式或影子世代")
     p_pub.add_argument("--as-of", default="2026-06-30", help="生效截止日期 YYYY-MM-DD")

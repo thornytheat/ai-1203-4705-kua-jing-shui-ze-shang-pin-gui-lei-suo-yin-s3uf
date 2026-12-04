@@ -13,6 +13,7 @@ from customs_hs_bulletin.duty_conflict_check.service import DutyConflictChecker
 from customs_hs_bulletin.hs_revision_vault.service import HsRevisionVaultService
 from customs_hs_bulletin.ruling_revoke_mgr.contracts import RevocationRequest
 from customs_hs_bulletin.ruling_revoke_mgr.service import RulingRevocationManager
+from customs_hs_bulletin.ruling_correction_mgr.service import CorrectionAcceptanceManager
 from customs_hs_bulletin.shadow_index_pub.service import (
     ShadowIndexPublisher,
     compute_config_fingerprint,
@@ -74,7 +75,12 @@ class CustomsBulletinPipeline:
         allowed_lengths = tuple(int(v) for v in self.policy_config.get("hs_code_lengths", [6, 8, 10]))
         self.ingest_service = TariffEntryIngestService(allowed_hs_lengths=allowed_lengths)
         self.vault_service = HsRevisionVaultService(self.gateway)
-        self.publisher = ShadowIndexPublisher(self.gateway, self.vault_service)
+        self.correction_mgr = CorrectionAcceptanceManager(self.gateway)
+        self.publisher = ShadowIndexPublisher(
+            self.gateway,
+            self.vault_service,
+            correction_manager=self.correction_mgr,
+        )
         self.revoke_mgr = RulingRevocationManager(self.gateway, self.vault_service, self.publisher)
         self.search_engine = ChapterBm25Engine(self.publisher)
         self.conflict_checker = DutyConflictChecker(
@@ -119,6 +125,40 @@ class CustomsBulletinPipeline:
             raw_rows=rows,
             supersede_previous=supersede_previous,
         )
+
+    def accept_ruling_correction(self, request: dict[str, Any]) -> dict[str, Any]:
+        """受理争议裁定补正，裁定可先启用新税率的时段并写入分段税率台账。
+
+        同一补正重试不重复验收：命中 correction_id / 请求哈希时直接返回原结论。
+        """
+        ruling_id = str(request.get("ruling_id") or "").strip()
+        if not ruling_id:
+            raise ValueError("ruling_id is required")
+        rulings = self.vault_service.list_rulings(ruling_ids=[ruling_id])
+        if not rulings:
+            raise ValueError(f"RULING_NOT_FOUND:{ruling_id}")
+        target = rulings[0]
+        fallback_id = request.get("fallback_ruling_id")
+        fallback = None
+        if fallback_id:
+            fallback_rows = self.vault_service.list_rulings(ruling_ids=[str(fallback_id)])
+            fallback = fallback_rows[0] if fallback_rows else None
+        verdict = self.correction_mgr.accept_correction(
+            request=request,
+            ruling=target,
+            fallback_ruling=fallback,
+        )
+        # 补正受理改变了可用税率集合，立即清理陈旧索引缓存
+        self.publisher.invalidate_cache(reason=f"correction:{verdict.correction_id}")
+        return verdict.to_dict()
+
+    def correction_activation_plan(
+        self,
+        ruling_id: str,
+        max_round: int | None = None,
+    ) -> dict[str, Any]:
+        """查询某裁定截至指定轮次可先启用新税率的时段与挂起时段。"""
+        return self.correction_mgr.activation_plan(ruling_id, max_round=max_round)
 
     def publish_index(
         self,
@@ -239,6 +279,11 @@ class CustomsBulletinPipeline:
             "revocation_count": len(self.revoke_mgr.list_revocations()),
             "latest_revocation_version": self.revoke_mgr.latest_revocation_version(),
             "monotonic_generations_ok": self.revoke_mgr.verify_monotonic_generations(),
+            "current_acceptance_round": self.correction_mgr.current_acceptance_round(),
+            "correction_case_count": len(self.correction_mgr.list_verdicts()),
+            "pending_review_ruling_ids": [
+                r.ruling_id for r in self.vault_service.list_rulings(status="pending_review")
+            ],
             "revision_batches": self.vault_service.list_batches(),
             "recent_receipts": [r.receipt_id for r in self.audit_service.list_receipts(limit=10)],
         }

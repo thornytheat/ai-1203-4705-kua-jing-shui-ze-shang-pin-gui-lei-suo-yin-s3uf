@@ -90,6 +90,47 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS correction_cases (
+        correction_id TEXT PRIMARY KEY,
+        ruling_id TEXT NOT NULL,
+        hs_code TEXT NOT NULL,
+        ticket_id TEXT NOT NULL,
+        operator TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        decision_note TEXT NOT NULL,
+        acceptance_round INTEGER NOT NULL,
+        request_hash TEXT NOT NULL UNIQUE,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rate_activation_ledger (
+        ledger_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        correction_id TEXT NOT NULL,
+        ruling_id TEXT NOT NULL,
+        hs_code TEXT NOT NULL,
+        segment_start TEXT NOT NULL,
+        segment_end TEXT NOT NULL,
+        approved_rate REAL NOT NULL,
+        fallback_ruling_id TEXT,
+        basis_note TEXT NOT NULL,
+        evidence_ref TEXT NOT NULL,
+        acceptance_round INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_rate_ledger_ruling_date
+    ON rate_activation_ledger(ruling_id, segment_start, segment_end)
+    """,
+)
+
+# 既有数据库的轻量列迁移：为索引世代绑定补正受理轮次，保证候选与税率同轮。
+_OPTIONAL_COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("index_generations", "acceptance_round", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -145,9 +186,17 @@ class TariffSqliteGateway:
             try:
                 for ddl in SCHEMA_STATEMENTS:
                     conn.execute(ddl)
+                self._apply_column_migrations(conn)
                 conn.commit()
             finally:
                 conn.close()
+
+    def _apply_column_migrations(self, conn: sqlite3.Connection) -> None:
+        """对既有数据库幂等追加可选列，避免重建库导致历史状态丢失。"""
+        for table_name, column_name, column_ddl in _OPTIONAL_COLUMN_MIGRATIONS:
+            existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+            if column_name not in existing:
+                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_ddl}")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

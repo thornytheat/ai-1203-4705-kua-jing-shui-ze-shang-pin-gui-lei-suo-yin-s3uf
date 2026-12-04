@@ -86,11 +86,16 @@ class HsRevisionVaultService:
     ) -> tuple[OverlapAlert, ...]:
         """检查新修订包内部以及与库内活跃裁定之间的同 HS 编码生效期重叠。"""
         incoming_list = list(incoming_entries)
-        existing_list = [r for r in existing_rulings if r.status == "active"]
+        # 待核裁定尚未通过补正受理，其与现行税则的交叠不构成阻断性重叠，
+        # 真正的同号修订交叠由 M8 分段激活台账在发布期按日期裁决。
+        existing_list = [
+            r for r in existing_rulings if r.status == "active"
+        ]
+        incoming_active = [item for item in incoming_list if item.review_state != "pending_review"]
         alerts: list[OverlapAlert] = []
 
         # 1. 与库内已有活跃裁定比对
-        for inc in incoming_list:
+        for inc in incoming_active:
             for ext in existing_list:
                 if ext.hs_code != inc.hs_code or ext.ruling_id == inc.ruling_id:
                     continue
@@ -116,11 +121,11 @@ class HsRevisionVaultService:
                         )
                     )
 
-        # 2. 新修订包内部两两比对
-        for i in range(len(incoming_list)):
-            for j in range(i + 1, len(incoming_list)):
-                left = incoming_list[i]
-                right = incoming_list[j]
+        # 2. 新修订包内部两两比对（待核裁定不产生阻断告警）
+        for i in range(len(incoming_active)):
+            for j in range(i + 1, len(incoming_active)):
+                left = incoming_active[i]
+                right = incoming_active[j]
                 if left.hs_code != right.hs_code:
                     continue
                 hit, ov_start, ov_end = intervals_overlap(
@@ -181,7 +186,10 @@ class HsRevisionVaultService:
                 ),
             )
             for item in entry_list:
-                if supersede_previous and item.ruling_id in overlap_ruling_ids:
+                if item.review_state == "pending_review":
+                    # 待核裁定既不进入候选也不参与分数统计，等待 M8 补正受理后再激活
+                    item_status = "pending_review"
+                elif supersede_previous and item.ruling_id in overlap_ruling_ids:
                     conn.execute(
                         """
                         UPDATE tariff_rulings

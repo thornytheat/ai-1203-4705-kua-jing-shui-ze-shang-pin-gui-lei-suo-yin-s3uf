@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -22,6 +22,8 @@ class ClassificationCandidate:
     ips_weight: float
     fused_score: float
     matched_terms: tuple[str, ...]
+    rate_basis: dict[str, Any] = field(default_factory=dict)
+    acceptance_round: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -37,6 +39,8 @@ class ClassificationCandidate:
             "ips_weight": round(self.ips_weight, 6),
             "fused_score": round(self.fused_score, 6),
             "matched_terms": list(self.matched_terms),
+            "acceptance_round": self.acceptance_round,
+            "rate_basis": self.rate_basis,
         }
 
 
@@ -53,6 +57,8 @@ class ClassificationResponse:
     fusion_method: str
     candidates: tuple[ClassificationCandidate, ...]
     query_token_spans: tuple[dict[str, Any], ...]
+    acceptance_round: int = 0
+    excluded_pending_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +69,8 @@ class ClassificationResponse:
             "as_of_date": self.as_of_date,
             "config_fingerprint": self.config_fingerprint,
             "fusion_method": self.fusion_method,
+            "acceptance_round": self.acceptance_round,
+            "excluded_pending_ids": list(self.excluded_pending_ids),
             "hit_count": len(self.candidates),
             "candidates": [cand.to_dict() for cand in self.candidates],
             "query_token_spans": list(self.query_token_spans),

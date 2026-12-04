@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -21,6 +21,8 @@ class IndexedTariffDoc:
     term_freqs: dict[str, int]
     title_terms: tuple[str, ...]
     doc_length: int
+    rate_basis: dict[str, Any] = field(default_factory=dict)
+    acceptance_round: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -33,6 +35,8 @@ class IndexedTariffDoc:
             "effective_from": self.effective_from,
             "effective_to": self.effective_to,
             "doc_length": self.doc_length,
+            "acceptance_round": self.acceptance_round,
+            "rate_basis": self.rate_basis,
         }
 
 
@@ -50,6 +54,7 @@ class IndexGenerationMeta:
     status: str
     note: str
     created_at: str
+    acceptance_round: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -64,12 +69,13 @@ class IndexGenerationMeta:
             "status": self.status,
             "note": self.note,
             "created_at": self.created_at,
+            "acceptance_round": self.acceptance_round,
         }
 
 
 @dataclass(frozen=True)
 class ShadowIndexSnapshot:
-    """绑定世代与配置指纹的内存倒排快照（严格只含历史已生效裁定统计量）。"""
+    """绑定世代与配置指纹的内存倒排快照（严格只含历史生效裁定统计量）。"""
 
     meta: IndexGenerationMeta
     cache_key: str
@@ -79,6 +85,7 @@ class ShadowIndexSnapshot:
     avg_doc_length: float
     excluded_future_ids: tuple[str, ...]
     cache_hit: bool
+    excluded_pending_ids: tuple[str, ...] = ()
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -91,5 +98,7 @@ class ShadowIndexSnapshot:
             "vocab_size": len(self.idf_table),
             "avg_doc_length": round(self.avg_doc_length, 4),
             "excluded_future_ids": list(self.excluded_future_ids),
+            "excluded_pending_ids": list(self.excluded_pending_ids),
+            "acceptance_round": self.meta.acceptance_round,
             "cache_hit": self.cache_hit,
         }

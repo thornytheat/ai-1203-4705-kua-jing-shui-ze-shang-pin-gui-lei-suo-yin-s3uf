@@ -6,7 +6,10 @@ import hashlib
 import json
 import math
 from collections import Counter, defaultdict
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
+
+if TYPE_CHECKING:
+    from customs_hs_bulletin.ruling_correction_mgr.service import CorrectionAcceptanceManager
 
 from customs_hs_bulletin.hs_revision_vault.contracts import StoredTariffRuling
 from customs_hs_bulletin.hs_revision_vault.service import (
@@ -70,9 +73,11 @@ class ShadowIndexPublisher:
         self,
         gateway: TariffSqliteGateway,
         vault: HsRevisionVaultService,
+        correction_manager: "CorrectionAcceptanceManager | None" = None,
     ) -> None:
         self.gateway = gateway
         self.vault = vault
+        self.correction_manager = correction_manager
         self._cache: dict[str, ShadowIndexSnapshot] = {}
         self._build_counter = 0
 
@@ -88,6 +93,7 @@ class ShadowIndexPublisher:
             status=str(row["status"]),
             note=str(row["note"]),
             created_at=str(row["created_at"]),
+            acceptance_round=int(row.get("acceptance_round", 0) or 0),
         )
 
     def invalidate_cache(self, reason: str = "") -> int:
@@ -100,6 +106,125 @@ class ShadowIndexPublisher:
     def build_counter(self) -> int:
         """返回真实触发索引重建的次数（用于核验缓存命中与失效行为）。"""
         return self._build_counter
+
+    def _select_eligible_rulings(
+        self,
+        pool: list[StoredTariffRuling],
+        as_of_date: str,
+        revoked_set: set[str],
+        acceptance_round: int,
+    ) -> tuple[list[StoredTariffRuling], list[str], list[str], dict[str, dict[str, Any]]]:
+        """按同一受理轮次筛选入索引裁定。
+
+        - 待核裁定（pending_review）既不进入候选，也不参与 DF/IDF 统计；
+        - 未来生效裁定按 as_of_date 隔离，防止时间穿越；
+        - 已激活补正的同号旧裁定在激活时段被压制，避免同税号双候选；
+        - 核准税率仅取 acceptance_round 不晚于本轮的台账记录，保证候选与税率同轮。
+
+        返回值第四项为各裁定的税率依据映射（调用内局部对象，无跨请求共享状态）。
+        """
+        eligible: list[StoredTariffRuling] = []
+        excluded_future: list[str] = []
+        excluded_pending: list[str] = []
+        rate_basis_map: dict[str, dict[str, Any]] = {}
+        suppression: dict[str, str] = {}
+        corrected_ruling_ids: set[str] = set()
+        if self.correction_manager is not None:
+            hs_codes = {r.hs_code for r in pool}
+            for hs_code in hs_codes:
+                suppression.update(
+                    self.correction_manager.suppression_map(
+                        hs_code,
+                        as_of_date,
+                        max_round=acceptance_round,
+                    )
+                )
+            # 已存在任意激活台账的补正裁定：在其未覆盖（挂起）日期不得按申报税率出候选。
+            # 集合同样按受理轮次封顶，保证旧世代重放不被后续补正污染。
+            corrected_rows = self.gateway.fetch_all(
+                "SELECT DISTINCT ruling_id FROM rate_activation_ledger WHERE acceptance_round <= ?",
+                (acceptance_round,),
+            )
+            corrected_ruling_ids = {str(row["ruling_id"]) for row in corrected_rows}
+        else:
+            corrected_ruling_ids = set()
+
+        for ruling in pool:
+            if ruling.ruling_id in revoked_set or ruling.status == "revoked":
+                continue
+            if ruling.status == "pending_review":
+                excluded_pending.append(ruling.ruling_id)
+                continue
+            if ruling.effective_from > as_of_date:
+                # 严防未来时间特征穿越：未来生效裁定绝不参与历史 IDF 与倒排统计
+                excluded_future.append(ruling.ruling_id)
+                continue
+            if not is_effective_on(
+                ruling.effective_from,
+                ruling.effective_to,
+                as_of_date,
+                ruling.interval_mode,
+            ):
+                continue
+            if ruling.ruling_id in suppression:
+                # 同号修订已在该日激活新税率：旧裁定退为 fallback，不进入候选
+                continue
+            ledger = None
+            if self.correction_manager is not None:
+                ledger = self.correction_manager.effective_rate_on(
+                    ruling.ruling_id,
+                    as_of_date,
+                    max_round=acceptance_round,
+                )
+            if (
+                self.correction_manager is not None
+                and ledger is None
+                and ruling.ruling_id in corrected_ruling_ids
+            ):
+                # 补正裁定在挂起日期无激活依据：不启用其申报税率，交由旧裁定 fallback
+                continue
+            effective_rate = ruling.mfn_rate
+            rate_basis: dict[str, Any] = {
+                "rate_source": "published_ruling",
+                "ruling_id": ruling.ruling_id,
+                "mfn_rate": ruling.mfn_rate,
+                "basis_note": f"采用裁定 {ruling.ruling_id} 公告税率 {ruling.mfn_rate:.4f}%",
+                "acceptance_round": acceptance_round,
+            }
+            if ledger is not None:
+                effective_rate = float(ledger["approved_rate"])
+                rate_basis = {
+                    "rate_source": "correction_activation",
+                    "ruling_id": ruling.ruling_id,
+                    "correction_id": ledger["correction_id"],
+                    "mfn_rate": effective_rate,
+                    "declared_mfn_rate": ruling.mfn_rate,
+                    "basis_note": ledger["basis_note"],
+                    "evidence_ref": ledger["evidence_ref"],
+                    "segment_start": ledger["segment_start"],
+                    "segment_end": ledger["segment_end"],
+                    "fallback_ruling_id": ledger["fallback_ruling_id"],
+                    "acceptance_round": int(ledger["acceptance_round"]),
+                }
+            eligible.append(
+                StoredTariffRuling(
+                    ruling_id=ruling.ruling_id,
+                    batch_id=ruling.batch_id,
+                    hs_code=ruling.hs_code,
+                    chapter=ruling.chapter,
+                    goods_name=ruling.goods_name,
+                    spec_notes=ruling.spec_notes,
+                    mfn_rate=effective_rate,
+                    effective_from=ruling.effective_from,
+                    effective_to=ruling.effective_to,
+                    interval_mode=ruling.interval_mode,
+                    priority=ruling.priority,
+                    status=ruling.status,
+                )
+            )
+            # 依据随本次调用局部返回，避免实例级共享状态在并发发布时互相覆盖
+            rate_basis_map[ruling.ruling_id] = rate_basis
+        return eligible, sorted(excluded_future), sorted(excluded_pending), rate_basis_map
 
     def publish_generation(
         self,
@@ -119,22 +244,29 @@ class ShadowIndexPublisher:
         config_fp = compute_config_fingerprint(config)
         revoked_set = set(revoked_ids)
 
+        # 同轮验收：在事务开始前快照当前受理轮次，发布期间到达的补正不计入本世代，
+        # 保证候选集合与其核准税率来自同一轮验收（网关锁串行化补正与发布）。
+        acceptance_round = (
+            self.correction_manager.current_acceptance_round()
+            if self.correction_manager is not None
+            else 0
+        )
+
         if explicit_ruling_ids is not None:
             pool = self.vault.list_rulings(ruling_ids=explicit_ruling_ids)
         else:
-            pool = self.vault.list_rulings(status="active")
+            # 默认池含 active 与待核裁定；待核项由选择器隔离并登记，
+            # overlap_flagged 等非活跃状态维持原语义不进入发布池
+            pool = self.vault.list_rulings(status="active") + self.vault.list_rulings(
+                status="pending_review"
+            )
 
-        eligible: list[StoredTariffRuling] = []
-        excluded_future: list[str] = []
-        for ruling in pool:
-            if ruling.ruling_id in revoked_set or ruling.status == "revoked":
-                continue
-            if ruling.effective_from > as_of_date:
-                # 严防未来时间特征穿越：未来生效裁定绝不参与历史 IDF 与倒排统计
-                excluded_future.append(ruling.ruling_id)
-                continue
-            if is_effective_on(ruling.effective_from, ruling.effective_to, as_of_date, ruling.interval_mode):
-                eligible.append(ruling)
+        eligible, excluded_future, excluded_pending, rate_basis_map = self._select_eligible_rulings(
+            pool=pool,
+            as_of_date=as_of_date,
+            revoked_set=revoked_set,
+            acceptance_round=acceptance_round,
+        )
 
         eligible_ids = tuple(sorted(r.ruling_id for r in eligible))
         revoked_tuple = tuple(sorted(revoked_set))
@@ -149,8 +281,8 @@ class ShadowIndexPublisher:
                 """
                 INSERT INTO index_generations
                 (role, parent_generation, as_of_date, config_fingerprint, ruling_ids_json,
-                 revoked_ids_json, status, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'current', ?, ?)
+                 revoked_ids_json, status, note, created_at, acceptance_round)
+                VALUES (?, ?, ?, ?, ?, ?, 'current', ?, ?, ?)
                 """,
                 (
                     role,
@@ -161,6 +293,7 @@ class ShadowIndexPublisher:
                     json.dumps(list(revoked_tuple), ensure_ascii=False),
                     note,
                     now_ts,
+                    acceptance_round,
                 ),
             )
             gen_id = int(cur.lastrowid)
@@ -176,10 +309,18 @@ class ShadowIndexPublisher:
             status="current",
             note=note,
             created_at=now_ts,
+            acceptance_round=acceptance_round,
         )
         # 新世代落库后主动清理陈旧缓存
         self.invalidate_cache(reason=f"publish:{role}:{gen_id}")
-        return self._materialize_snapshot(meta, eligible, tuple(sorted(excluded_future)), config)
+        return self._materialize_snapshot(
+            meta,
+            eligible,
+            tuple(sorted(excluded_future)),
+            config,
+            excluded_pending_ids=tuple(excluded_pending),
+            rate_basis_map=rate_basis_map,
+        )
 
     def promote_shadow_to_active(
         self,
@@ -236,17 +377,24 @@ class ShadowIndexPublisher:
             self._cache.pop(stale, None)
 
         rulings = self.vault.list_rulings(ruling_ids=meta.ruling_ids)
-        eligible = [
-            r
-            for r in rulings
-            if r.ruling_id not in set(meta.revoked_ids)
-            and r.effective_from <= meta.as_of_date
-            and is_effective_on(r.effective_from, r.effective_to, meta.as_of_date, r.interval_mode)
-        ]
+        # 重放必须复刻该世代的同轮验收：台账只取不晚于世代受理轮次的记录
+        eligible, _, excluded_pending, rate_basis_map = self._select_eligible_rulings(
+            pool=rulings,
+            as_of_date=meta.as_of_date,
+            revoked_set=set(meta.revoked_ids),
+            acceptance_round=meta.acceptance_round,
+        )
         # 记录同期库内未生效的未来裁定编号，方便审计核对
         all_active = self.vault.list_rulings(status="active")
         excluded_future = tuple(sorted(r.ruling_id for r in all_active if r.effective_from > meta.as_of_date))
-        return self._materialize_snapshot(meta, eligible, excluded_future, config)
+        return self._materialize_snapshot(
+            meta,
+            eligible,
+            excluded_future,
+            config,
+            excluded_pending_ids=tuple(excluded_pending),
+            rate_basis_map=rate_basis_map,
+        )
 
     def _materialize_snapshot(
         self,
@@ -254,6 +402,8 @@ class ShadowIndexPublisher:
         rulings: list[StoredTariffRuling],
         excluded_future_ids: tuple[str, ...],
         config: dict[str, Any],
+        excluded_pending_ids: tuple[str, ...] = (),
+        rate_basis_map: dict[str, dict[str, Any]] | None = None,
     ) -> ShadowIndexSnapshot:
         runtime_fp = compute_config_fingerprint(config)
         title_boost = float(config.get("title_boost", 2.0))
@@ -277,6 +427,16 @@ class ShadowIndexPublisher:
 
             doc_len = sum(tf.values())
             total_len += doc_len
+            rate_basis = (rate_basis_map or {}).get(
+                ruling.ruling_id,
+                {
+                    "rate_source": "published_ruling",
+                    "ruling_id": ruling.ruling_id,
+                    "mfn_rate": ruling.mfn_rate,
+                    "basis_note": f"采用裁定 {ruling.ruling_id} 公告税率 {ruling.mfn_rate:.4f}%",
+                    "acceptance_round": meta.acceptance_round,
+                },
+            )
             docs.append(
                 IndexedTariffDoc(
                     ruling_id=ruling.ruling_id,
@@ -290,6 +450,8 @@ class ShadowIndexPublisher:
                     term_freqs=dict(tf),
                     title_terms=title_terms,
                     doc_length=doc_len,
+                    rate_basis=dict(rate_basis),
+                    acceptance_round=meta.acceptance_round,
                 )
             )
             for term, count in tf.items():
@@ -314,6 +476,7 @@ class ShadowIndexPublisher:
             avg_doc_length=avg_len,
             excluded_future_ids=excluded_future_ids,
             cache_hit=False,
+            excluded_pending_ids=excluded_pending_ids,
         )
         self._cache[cache_key] = snapshot
         self._build_counter += 1

@@ -1,0 +1,24 @@
+{
+  "correction_id": "COR-2026-Q2-031",
+  "ruling_id": "RUL-2026-013",
+  "fallback_ruling_id": "RUL-2026-103",
+  "ticket_id": "DISP-2026-0520",
+  "operator": "compliance_reviewer_02",
+  "reason": "固态电解质锂离子蓄电池模组暂定税率争议补正：部分日期已获公告依据，其余日期待核",
+  "evidence_segments": [
+    {
+      "start": "2026-05-01",
+      "end": "2026-07-31",
+      "interval_mode": "closed",
+      "approved_rate": 6.0,
+      "evidence_ref": "国务院关税税则委员会税委会公告2026年第8号"
+    },
+    {
+      "start": "2026-08-01",
+      "end": "2026-08-31",
+      "interval_mode": "half_open",
+      "approved_rate": 6.0,
+      "evidence_ref": "海关总署2026年第42号补充公告"
+    }
+  ]
+}
